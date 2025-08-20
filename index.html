@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Minimal Pomodoro</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+  </head>
+  <body class="bg-neutral-50">
+    <div id="root"></div>
+
+    <!-- React 18 UMD -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <!-- Babel for in-browser JSX transform (dev only) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <script type="text/babel">
+      const { useEffect, useMemo, useRef, useState } = React;
+
+      // Minimal Pomodoro Tracker – single-file, portfolio-ready
+      // Tailwind CSS for styling. No external libs. Keyboard: Space (start/pause), S (skip), R (reset)
+
+      const DEFAULTS = {
+        work: 25 * 60,
+        short: 5 * 60,
+        long: 15 * 60,
+        roundsUntilLong: 4,
+      };
+
+      function format(t) {
+        const m = Math.floor(t / 60)
+          .toString()
+          .padStart(2, "0");
+        const s = Math.floor(t % 60)
+          .toString()
+          .padStart(2, "0");
+        return `${m}:${s}`;
+      }
+
+      function useInterval(callback, delay, active) {
+        const savedRef = useRef(callback);
+        useEffect(() => {
+          savedRef.current = callback;
+        }, [callback]);
+        useEffect(() => {
+          if (!active || delay == null) return;
+          const id = setInterval(() => savedRef.current(), delay);
+          return () => clearInterval(id);
+        }, [delay, active]);
+      }
+
+      function beep() {
+        // Simple WebAudio beep (no external files)
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.connect(g); g.connect(ctx.destination);
+        o.type = "sine"; o.frequency.value = 880; // A5
+        g.gain.setValueAtTime(0.001, ctx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
+        o.start(); o.stop(ctx.currentTime + 0.32);
+      }
+
+      function MinimalPomodoro() {
+        const [durations, setDurations] = useState(() => {
+          const saved = localStorage.getItem("mp_durations");
+          return saved ? JSON.parse(saved) : DEFAULTS;
+        });
+        const [mode, setMode] = useState("work"); // "work" | "short" | "long"
+        const [remaining, setRemaining] = useState(durations.work);
+        const [running, setRunning] = useState(false);
+        const [round, setRound] = useState(() => Number(localStorage.getItem("mp_round")) || 0); // completed work sessions in current cycle
+        const [total, setTotal] = useState(() => Number(localStorage.getItem("mp_total")) || 0); // total completed work sessions today
+
+        // Persist lightweight state
+        useEffect(() => localStorage.setItem("mp_durations", JSON.stringify(durations)), [durations]);
+        useEffect(() => localStorage.setItem("mp_round", String(round)), [round]);
+        useEffect(() => localStorage.setItem("mp_total", String(total)), [total]);
+
+        // Ticker
+        useInterval(() => {
+          setRemaining((t) => {
+            if (t <= 1) {
+              // transition
+              handleEnd();
+              return 0;
+            }
+            return t - 1;
+          });
+        }, 1000, running);
+
+        // Update tab title
+        useEffect(() => {
+          document.title = `${format(remaining)} • ${mode === "work" ? "Focus" : mode === "short" ? "Break" : "Long Break"}`;
+        }, [remaining, mode]);
+
+        // Ask notification permission once
+        useEffect(() => {
+          if ("Notification" in window && Notification.permission === "default") {
+            Notification.requestPermission();
+          }
+        }, []);
+
+        const totalForMode = useMemo(() => durations[mode], [durations, mode]);
+        const progress = 1 - remaining / totalForMode; // 0..1
+
+        function start(modeOverride) {
+          if (modeOverride && modeOverride !== mode) {
+            setMode(modeOverride);
+            setRemaining(durations[modeOverride]);
+          }
+          setRunning(true);
+        }
+
+        function pause() {
+          setRunning(false);
+        }
+
+        function reset() {
+          setRunning(false);
+          setRemaining(durations[mode]);
+        }
+
+        function skip() {
+          setRunning(false);
+          transition();
+        }
+
+        function notify(title, body) {
+          try {
+            if ("Notification" in window && Notification.permission === "granted") {
+              new Notification(title, { body });
+            }
+          } catch {}
+        }
+
+        function handleEnd() {
+          beep();
+          if (mode === "work") {
+            setTotal((n) => n + 1);
+            setRound((r) => r + 1);
+            notify("Pomodoro done", "Nice work! Time for a break.");
+          } else {
+            notify("Break finished", "Back to focus ✨");
+          }
+          transition();
+        }
+
+        function transition() {
+          setRunning(false);
+          setTimeout(() => {
+            setRound((r) => {
+              if (mode === "work") {
+                // decide break type based on upcoming round index
+                const isLong = (r + 1) % durations.roundsUntilLong === 0;
+                setMode(isLong ? "long" : "short");
+                setRemaining(isLong ? durations.long : durations.short);
+                return r; // round increments already happened in handleEnd
+              } else {
+                // after any break -> work
+                setMode("work");
+                setRemaining(durations.work);
+                return r;
+              }
+            });
+          }, 50);
+        }
+
+        // Keyboard shortcuts
+        useEffect(() => {
+          function onKey(e) {
+            if (e.target instanceof HTMLInputElement) return;
+            if (e.code === "Space") { e.preventDefault(); setRunning((v) => !v); }
+            if (e.key.toLowerCase() === "s") skip();
+            if (e.key.toLowerCase() === "r") reset();
+          }
+          window.addEventListener("keydown", onKey);
+          return () => window.removeEventListener("keydown", onKey);
+        }, [skip, reset]);
+
+        // UI components
+        const ModeBadge = ({ label, active }) => (
+          <span className={`px-3 py-1 rounded-full text-xs font-medium border ${active ? "bg-neutral-900 text-white border-neutral-900" : "border-neutral-300 text-neutral-600"}`}>
+            {label}
+          </span>
+        );
+
+        return (
+          <div className="min-h-screen w-full flex items-center justify-center bg-neutral-50 p-6">
+            <div className="w-full max-w-md">
+              <div className="mb-6 text-center">
+                <h1 className="text-2xl font-semibold tracking-tight">Minimal Pomodoro</h1>
+                <p className="text-neutral-500 text-sm mt-1">Focus in short sprints. Space with breaks. Stay consistent.</p>
+              </div>
+
+              {/* Card */}
+              <div className="bg-white rounded-2xl shadow-sm border border-neutral-200 p-6">
+                {/* Mode badges */}
+                <div className="flex items-center justify-center gap-2 mb-4">
+                  <ModeBadge label="Focus" active={mode === "work"} />
+                  <ModeBadge label="Break" active={mode === "short"} />
+                  <ModeBadge label="Long" active={mode === "long"} />
+                </div>
+
+                {/* Timer circle */}
+                <div className="relative mx-auto mb-4 w-56 h-56">
+                  <svg viewBox="0 0 100 100" className="w-full h-full">
+                    <circle cx="50" cy="50" r="45" className="fill-none stroke-neutral-200" strokeWidth="8" />
+                    <circle
+                      cx="50" cy="50" r="45" fill="none"
+                      strokeDasharray={`${Math.PI * 2 * 45}`}
+                      strokeDashoffset={`${(1 - progress) * Math.PI * 2 * 45}`}
+                      strokeWidth="8" strokeLinecap="round" className="stroke-neutral-900"
+                      transform="rotate(-90 50 50)"
+                    />
+                    <text x="50" y="54" textAnchor="middle" className="fill-neutral-900" fontSize="20" fontFamily="ui-sans-serif, system-ui">{format(remaining)}</text>
+                  </svg>
+                </div>
+
+                {/* Controls */}
+                <div className="flex items-center justify-center gap-2 mb-4">
+                  {!running ? (
+                    <button onClick={() => start()} className="px-4 py-2 rounded-xl bg-neutral-900 text-white font-medium shadow-sm">Start</button>
+                  ) : (
+                    <button onClick={pause} className="px-4 py-2 rounded-xl bg-white border border-neutral-300 font-medium shadow-sm">Pause</button>
+                  )}
+                  <button onClick={reset} className="px-4 py-2 rounded-xl bg-white border border-neutral-300 font-medium shadow-sm">Reset</button>
+                  <button onClick={skip} className="px-4 py-2 rounded-xl bg-white border border-neutral-300 font-medium shadow-sm">Skip</button>
+                </div>
+
+                {/* Quick mode switches */}
+                <div className="flex items-center justify-center gap-2 mb-4 text-xs">
+                  <button onClick={() => start("work")} className={`px-3 py-1 rounded-lg border ${mode === "work" ? "border-neutral-900" : "border-neutral-300"}`}>Focus {Math.round(durations.work/60)}m</button>
+                  <button onClick={() => start("short")} className={`px-3 py-1 rounded-lg border ${mode === "short" ? "border-neutral-900" : "border-neutral-300"}`}>Break {Math.round(durations.short/60)}m</button>
+                  <button onClick={() => start("long")} className={`px-3 py-1 rounded-lg border ${mode === "long" ? "border-neutral-900" : "border-neutral-300"}`}>Long {Math.round(durations.long/60)}m</button>
+                </div>
+
+                {/* Stats */}
+                <div className="flex items-center justify-between text-sm text-neutral-600 mb-2">
+                  <div>Completed today: <span className="font-medium text-neutral-900">{total}</span></div>
+                  <div>Round in cycle: <span className="font-medium text-neutral-900">{round % durations.roundsUntilLong}/{durations.roundsUntilLong}</span></div>
+                </div>
+
+                {/* Settings */}
+                <details className="mt-2 group">
+                  <summary className="cursor-pointer text-sm text-neutral-700 select-none">Settings</summary>
+                  <div className="mt-3 grid grid-cols-3 gap-3 text-sm">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-neutral-500">Focus (min)</span>
+                      <input type="number" min={1} className="border rounded-lg px-2 py-1"
+                        value={Math.round(durations.work/60)}
+                        onChange={(e) => {
+                          const v = Math.max(1, Number(e.target.value));
+                          setDurations((d) => ({ ...d, work: v * 60 }));
+                          if (mode === "work") setRemaining(v * 60);
+                        }}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-neutral-500">Break (min)</span>
+                      <input type="number" min={1} className="border rounded-lg px-2 py-1"
+                        value={Math.round(durations.short/60)}
+                        onChange={(e) => {
+                          const v = Math.max(1, Number(e.target.value));
+                          setDurations((d) => ({ ...d, short: v * 60 }));
+                          if (mode === "short") setRemaining(v * 60);
+                        }}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-neutral-500">Long (min)</span>
+                      <input type="number" min={1} className="border rounded-lg px-2 py-1"
+                        value={Math.round(durations.long/60)}
+                        onChange={(e) => {
+                          const v = Math.max(1, Number(e.target.value));
+                          setDurations((d) => ({ ...d, long: v * 60 }));
+                          if (mode === "long") setRemaining(v * 60);
+                        }}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 col-span-3">
+                      <span className="text-neutral-500">Rounds until long break</span>
+                      <input type="number" min={1} className="border rounded-lg px-2 py-1 w-28"
+                        value={durations.roundsUntilLong}
+                        onChange={(e) => {
+                          const v = Math.max(1, Number(e.target.value));
+                          setDurations((d) => ({ ...d, roundsUntilLong: v }));
+                        }}
+                      />
+                    </label>
+                  </div>
+                </details>
+              </div>
+
+              <p className="text-[11px] text-neutral-400 text-center mt-4">Space = start/pause · S = skip · R = reset</p>
+            </div>
+          </div>
+        );
+      }
+
+      const root = ReactDOM.createRoot(document.getElementById('root'));
+      root.render(<MinimalPomodoro />);
+    </script>
+  </body>
+</html>
